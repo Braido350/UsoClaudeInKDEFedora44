@@ -18,14 +18,29 @@ CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.
 CACHE_SECONDS = 45  # widgets em vários painéis dividem a mesma consulta
 EXPIRED = "Login expirado: abra o Claude Code para renová-lo"
 
+# Estado salvo entre execuções: último resultado bom e espera após um 429.
+try:
+    with open(CACHE) as f:
+        state = json.load(f)
+except (OSError, ValueError):
+    state = {}
+now = time.time()
 
-def done(**result):
+
+def save(**changes):
+    state.update(changes)
     try:
         with open(CACHE + ".tmp", "w") as f:
-            json.dump(result, f)
+            json.dump(state, f)
         os.replace(CACHE + ".tmp", CACHE)
     except OSError:
         pass
+
+
+def done(error=None):
+    result = dict(state.get("last") or {})
+    if error:
+        result["error"] = error
     print(json.dumps(result))
     sys.exit(0)
 
@@ -39,24 +54,21 @@ def window(data, key):
     return {"pct": w.get("utilization"), "reset": reset}
 
 
-# Cache recente? Usa ele (o clique no widget passa --agora e ignora o cache).
-if "--agora" not in sys.argv:
-    try:
-        if time.time() - os.path.getmtime(CACHE) < CACHE_SECONDS:
-            with open(CACHE) as f:
-                print(f.read())
-            sys.exit(0)
-    except OSError:
-        pass
+# Depois de um 429, espera mesmo com clique; o limite é dividido com o Claude Code.
+if now < state.get("wait_until", 0):
+    done()
+# Consulta recente? Reaproveita (o clique no widget passa --agora e pula isso).
+if "--agora" not in sys.argv and now - state.get("fetched", 0) < CACHE_SECONDS:
+    done()
 
 try:
     with open(CREDS) as f:
         oauth = json.load(f)["claudeAiOauth"]
 except (OSError, ValueError, KeyError):
-    done(error="Faça login no Claude Code (credenciais não encontradas)")
+    done("Faça login no Claude Code (credenciais não encontradas)")
 
-if not oauth.get("accessToken") or oauth.get("expiresAt", 0) / 1000 < time.time():
-    done(error=EXPIRED)
+if not oauth.get("accessToken") or oauth.get("expiresAt", 0) / 1000 < now:
+    done(EXPIRED)
 
 request = urllib.request.Request(URL, headers={
     "Authorization": "Bearer " + oauth["accessToken"],
@@ -67,8 +79,15 @@ try:
     with urllib.request.urlopen(request, timeout=15) as response:
         data = json.load(response)
 except urllib.error.HTTPError as e:
-    done(error={401: EXPIRED, 429: "Muitas consultas seguidas; tento de novo em 1 min"}.get(e.code, f"Erro HTTP {e.code}"))
+    if e.code == 429:
+        # Espera 2, 4, 8... até 15 min e segue mostrando o último valor bom.
+        fails = state.get("fails", 0) + 1
+        save(fails=fails, wait_until=now + min(120 * 2 ** (fails - 1), 900))
+        done(None if state.get("last") else "Limite de consultas atingido; aguardando")
+    done(EXPIRED if e.code == 401 else f"Erro HTTP {e.code}")
 except (OSError, ValueError):
-    done(error="Sem conexão com a Anthropic")
+    done("Sem conexão com a Anthropic")
 
-done(session=window(data, "five_hour"), weekly=window(data, "seven_day"))
+save(last={"session": window(data, "five_hour"), "weekly": window(data, "seven_day")},
+     fetched=now, fails=0, wait_until=0)
+done()
