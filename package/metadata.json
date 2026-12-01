@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "uso-claude" }],
+        "Category": "System Information",
+        "Description": "Uso da Claude em tempo real: sessão de 5 h e semana",
+        "Icon": "speedometer",
+        "Id": "local.usoclaude",
+        "License": "MIT",
+        "Name": "Uso da Claude",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
